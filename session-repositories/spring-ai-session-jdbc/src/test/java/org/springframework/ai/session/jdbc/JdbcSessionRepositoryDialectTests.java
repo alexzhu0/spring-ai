@@ -44,6 +44,8 @@ class JdbcSessionRepositoryDialectTests {
 			.isInstanceOf(SqlServerJdbcSessionRepositoryDialect.class);
 		assertThat(JdbcSessionRepositoryDialect.from(dataSourceReporting("HSQL Database Engine")))
 			.isInstanceOf(HsqldbJdbcSessionRepositoryDialect.class);
+		assertThat(JdbcSessionRepositoryDialect.from(dataSourceReporting("SQLite")))
+			.isInstanceOf(SqliteJdbcSessionRepositoryDialect.class);
 	}
 
 	// -------------------------------------------------------------------------
@@ -56,6 +58,7 @@ class JdbcSessionRepositoryDialectTests {
 		assertThat(new H2JdbcSessionRepositoryDialect().getLimitClause()).isEqualTo("LIMIT ?");
 		assertThat(new MysqlJdbcSessionRepositoryDialect().getLimitClause()).isEqualTo("LIMIT ?");
 		assertThat(new HsqldbJdbcSessionRepositoryDialect().getLimitClause()).isEqualTo("LIMIT ?");
+		assertThat(new SqliteJdbcSessionRepositoryDialect().getLimitClause()).isEqualTo("LIMIT ?");
 	}
 
 	@Test
@@ -64,6 +67,24 @@ class JdbcSessionRepositoryDialectTests {
 		assertThat(upsert.strip()).startsWith("MERGE INTO AI_SESSION");
 		assertThat(upsert).contains("SET expires_at = s.expires_at, metadata = s.metadata")
 			.doesNotContain("created_at = s.created_at");
+	}
+
+	@Test
+	void sqliteUpsertKeepsCreatedAt() {
+		String upsert = new SqliteJdbcSessionRepositoryDialect().getUpsertSessionSql();
+		assertThat(upsert.strip()).startsWith("INSERT INTO AI_SESSION");
+		assertThat(upsert).contains("ON CONFLICT (id) DO UPDATE")
+			.contains("expires_at = excluded.expires_at")
+			.contains("metadata = excluded.metadata")
+			.doesNotContain("created_at = excluded.created_at");
+	}
+
+	@Test
+	void sqliteInsertsIfAbsentWithOnConflictDoNothing() {
+		String sql = new SqliteJdbcSessionRepositoryDialect().getInsertSessionIfAbsentSql();
+		assertThat(sql.strip()).startsWith("INSERT INTO AI_SESSION")
+			.contains("ON CONFLICT (id) DO NOTHING")
+			.doesNotContain("DO UPDATE");
 	}
 
 	@Test

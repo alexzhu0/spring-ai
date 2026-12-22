@@ -33,7 +33,7 @@ class JdbcSessionRepositoryRuntimeHintsTests {
 
 	static Stream<String> schemaFileNames() {
 		return Stream.of("schema-h2.sql", "schema-mysql.sql", "schema-postgresql.sql", "schema-sqlserver.sql",
-				"schema-hsqldb.sql");
+				"schema-hsqldb.sql", "schema-sqlite.sql");
 	}
 
 	@Test

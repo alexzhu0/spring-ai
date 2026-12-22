@@ -3,7 +3,7 @@
 :page-aliases: api/session/jdbc.adoc
 
 `spring-ai-session-jdbc` stores sessions in a relational database.
-It supports PostgreSQL, MySQL, MariaDB, Microsoft SQL Server, H2 and HSQLDB out of the box.
+It supports PostgreSQL, MySQL, MariaDB, Microsoft SQL Server, H2, HSQLDB and SQLite out of the box.
 
 [source,xml]
 ----
@@ -51,6 +51,10 @@ Each supported database has a dialect, detected from the database metadata, and 
 | HSQLDB
 | `HsqldbJdbcSessionRepositoryDialect`
 | `org/springframework/ai/session/jdbc/schema-hsqldb.sql`
+
+| SQLite
+| `SqliteJdbcSessionRepositoryDialect`
+| `org/springframework/ai/session/jdbc/schema-sqlite.sql`
 |===
 
 Another database is rejected at startup with an `IllegalStateException`; to use one, implement `JdbcSessionRepositoryDialect` and pass it to the builder.
@@ -59,6 +63,8 @@ With the auto-configuration, a `JdbcSessionRepositoryBuilderCustomizer` bean pas
 With the auto-configuration, `initialize-schema` applies the script on startup.
 Otherwise use Spring Boot's SQL initialization, `spring.sql.init.schema-locations=classpath:org/springframework/ai/session/jdbc/schema-postgresql.sql`, or copy the script into your migration tool.
 The scripts are safe to re-run.
+On SQLite, enable foreign keys per connection (for example, `foreign_keys=true` on the `jdbc:sqlite:` URL or `SQLiteConfig.enforceForeignKeys(true)`) so `ON DELETE CASCADE` removes index rows and events when a session is deleted.
+Spring Boot does not treat SQLite as an embedded database, so set `spring.ai.session.repository.jdbc.initialize-schema=always` to apply `schema-sqlite.sql` on startup.
 
 == Manual bean setup
 
@@ -103,7 +109,7 @@ For any other event type it holds `SessionEvent.getPayload()`.
 `appendEvent` looks the event id up under the session row lock before inserting.
 An id already stored for the same session is a retried append and a no-op; an id used by another session is rejected.
 Checking first, rather than relying on a unique-constraint violation, keeps a replay from marking a caller's surrounding transaction rollback-only, or aborting it on PostgreSQL and, with `XACT_ABORT ON`, on SQL Server.
-`saveIfAbsent` avoids the violation on these two databases for the same reason: `INSERT ... ON CONFLICT DO NOTHING` on PostgreSQL and an insert-only `MERGE` on SQL Server report an existing id through the update count.
+`saveIfAbsent` avoids the violation on PostgreSQL and SQL Server for the same reason, and on SQLite because Spring does not map SQLite's unique-constraint error code to `DuplicateKeyException`: `INSERT ... ON CONFLICT (id) DO NOTHING` on PostgreSQL and SQLite, and an insert-only `MERGE` on SQL Server, report an existing id through the update count.
 
 *Optimistic concurrency.*
 The `event_version` column of `AI_SESSION` advances on every append of a new event and every successful `appendEvents`.
@@ -122,7 +128,7 @@ The newest boundary of a session, read before every view, is served by the `(ses
 
 *Keys are case-sensitive.*
 On MySQL and MariaDB the id and index columns use the `utf8mb4_bin` collation, and on SQL Server the `Latin1_General_100_BIN2` collation, so `findByMetadata` and the id lookups are case-sensitive, as on the other databases.
-These three databases and HSQLDB ignore trailing spaces when they compare keys, so a session id or an event id must not differ from another only by trailing spaces: `abc` and `abc` followed by a space are the same id there, and different ids on PostgreSQL and H2.
+These three databases and HSQLDB ignore trailing spaces when they compare keys, so a session id or an event id must not differ from another only by trailing spaces: `abc` and `abc` followed by a space are the same id there, and different ids on PostgreSQL, H2 and SQLite.
 `findByMetadata` is not affected, because it compares the whole value again on the sessions the query returns.
 
 *Indexed attributes.*
@@ -134,6 +140,7 @@ On every save the repository copies the metadata entries whose keys are configur
 *Search.*
 `searchEvents` is one query over the session's message rows: one `LOWER(COALESCE(message_content, '')) LIKE LOWER(?) ESCAPE '!'` predicate per keyword, joined with `OR` or `AND`, ordered by `seq`.
 The database lower-cases both sides, so one set of rules folds the keyword and the text.
+On SQLite, `LOWER()` folds ASCII characters only unless the ICU extension is loaded.
 The keyword is bound between two `%`, with `!`, `%` and `_` escaped, and `[` too on SQL Server, so it matches as text.
 A page is read from the first match on: the query is limited to the page and the pages before it, and the repository keeps the page.
 There is no text index: the search scans the rows of one session, which the `(session_id, seq)` index bounds.
@@ -227,7 +234,7 @@ Override it when the store can match text in its query, and agree with the refer
 Existing events never move, change or disappear; `CompactionBoundary.project(log)` is the reference projection.
 * *`findByMetadata` is the one scoped lookup*: every store indexes `SessionAttributes.PRINCIPAL_NAME`.
 
-`spring-ai-test` ships `AbstractSessionRepositoryContractTests`, the suite the in-memory, H2, HSQLDB, PostgreSQL, MySQL, MariaDB and SQL Server repositories run.
+`spring-ai-test` ships `AbstractSessionRepositoryContractTests`, the suite the in-memory, H2, HSQLDB, SQLite, PostgreSQL, MySQL, MariaDB and SQL Server repositories run.
 Extend it and return your repository:
 
 [source,xml]

@@ -139,6 +139,23 @@ public class AsyncMcpToolCallbackProvider implements ToolCallbackProvider, Appli
 	 */
 	@Override
 	public ToolCallback[] getToolCallbacks() {
+		return this.getToolCallbacks(true);
+	}
+
+	/**
+	 * Discovers and returns tool callbacks from configured MCP servers, optionally
+	 * including callbacks from a configured modern MCP tool callback provider.
+	 * <p>
+	 * When {@code includeModern} is {@code false}, only the callbacks of the legacy
+	 * {@link McpAsyncClient} connections are returned and any configured modern tool
+	 * callback provider is not queried.
+	 * @param includeModern whether to resolve and include callbacks from the modern tool
+	 * callback provider, if configured
+	 * @return array of tool callbacks for discovered tools
+	 * @throws IllegalStateException if duplicate tool names exist
+	 * @since 2.1.2
+	 */
+	public ToolCallback[] getToolCallbacks(boolean includeModern) {
 
 		if (this.invalidateCache) {
 			this.lock.lock();
@@ -179,7 +196,7 @@ public class AsyncMcpToolCallbackProvider implements ToolCallbackProvider, Appli
 
 		List<ToolCallback> toolCallbacks = this.cachedToolCallbacks;
 
-		if (this.modernToolCallbackProvider != null) {
+		if (includeModern && this.modernToolCallbackProvider != null) {
 			// Modern callbacks are bound to the client that serves the current request,
 			// so they are resolved on every call and are not part of the cache.
 			toolCallbacks = new ArrayList<>(toolCallbacks);
@@ -188,6 +205,16 @@ public class AsyncMcpToolCallbackProvider implements ToolCallbackProvider, Appli
 		}
 
 		return toolCallbacks.toArray(new ToolCallback[0]);
+	}
+
+	/**
+	 * Returns whether this provider has a configured modern MCP tool callback provider.
+	 * @return {@code true} if a modern tool callback provider is configured,
+	 * {@code false} otherwise
+	 * @since 2.1.2
+	 */
+	public boolean hasModernToolCallbackProvider() {
+		return this.modernToolCallbackProvider != null;
 	}
 
 	/**

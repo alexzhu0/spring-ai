@@ -10,15 +10,20 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
+import io.modelcontextprotocol.client.McpAsyncClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.server.McpServerFeatures.AsyncToolSpecification;
 import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mockito;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
+import org.springframework.ai.mcp.AsyncMcpToolCallbackProvider;
 import org.springframework.ai.mcp.SyncMcpToolCallback;
+import org.springframework.ai.mcp.SyncMcpToolCallbackProvider;
 import org.springframework.ai.mcp.modern.client.AsyncModernMcpConnection;
 import org.springframework.ai.mcp.modern.client.AsyncModernMcpToolCallback;
 import org.springframework.ai.mcp.modern.client.AsyncModernMcpToolCallbackProvider;
@@ -32,10 +37,14 @@ import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -231,6 +240,25 @@ public class ToolCallbackConverterAutoConfigurationIT {
 				assertThat(syncTools).isEmpty();
 				// The provider creates a client each time it lists its tools.
 				assertThat(context.getBean(TestModernMcpToolConfiguration.class).clientsCreated).hasValue(0);
+			});
+	}
+
+	@Test
+	@ExtendWith(OutputCaptureExtension.class)
+	void modernMcpClientToolsNotExposedWhenExposeMcpClientToolsEnabledWhileLegacyAre(CapturedOutput output) {
+		this.contextRunner
+			.withUserConfiguration(TestModernMcpToolConfiguration.class, TestMixedLegacyAndModernConfiguration.class)
+			.run(context -> {
+				@SuppressWarnings("unchecked")
+				List<SyncToolSpecification> syncTools = (List<SyncToolSpecification>) context.getBean("syncTools");
+				assertThat(syncTools).extracting(spec -> spec.tool().name())
+					.containsExactlyInAnyOrder("legacy_sync_tool", "legacy_async_tool");
+				assertThat(context.getBean(TestModernMcpToolConfiguration.class).clientsCreated).hasValue(0);
+				TestMixedLegacyAndModernConfiguration mixed = context
+					.getBean(TestMixedLegacyAndModernConfiguration.class);
+				verifyNoInteractions(mixed.embeddedSyncModernProvider, mixed.embeddedAsyncModernProvider);
+				assertThat(output).contains("Found modern MCP client tools.")
+					.contains("spring.ai.mcp.server.expose-mcp-client-tools=true");
 			});
 	}
 
@@ -435,6 +463,50 @@ public class ToolCallbackConverterAutoConfigurationIT {
 					this.clientsCreated.incrementAndGet();
 					return io.modelcontextprotocol.modern.client.McpClient.sync(request -> Flux.empty()).build();
 				}))
+				.build();
+		}
+
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	static class TestMixedLegacyAndModernConfiguration {
+
+		final ToolCallbackProvider embeddedSyncModernProvider = mock(ToolCallbackProvider.class);
+
+		final ToolCallbackProvider embeddedAsyncModernProvider = mock(ToolCallbackProvider.class);
+
+		@Bean
+		SyncMcpToolCallbackProvider mixedSyncMcpToolCallbackProvider() {
+			McpSyncClient mockClient = mock(McpSyncClient.class);
+			McpSchema.Tool mockTool = mock(McpSchema.Tool.class);
+			when(mockTool.name()).thenReturn("legacy_sync_tool");
+			when(mockTool.description()).thenReturn("Legacy Sync Tool");
+			when(mockClient.getClientInfo())
+				.thenReturn(McpSchema.Implementation.builder("legacy-sync", "1.0.0").build());
+			when(mockClient.getClientCapabilities()).thenReturn(McpSchema.ClientCapabilities.builder().build());
+			when(mockClient.listTools()).thenReturn(McpSchema.ListToolsResult.builder(List.of(mockTool)).build());
+
+			return SyncMcpToolCallbackProvider.builder()
+				.mcpClients(List.of(mockClient))
+				.modernToolCallbackProvider(this.embeddedSyncModernProvider)
+				.build();
+		}
+
+		@Bean
+		AsyncMcpToolCallbackProvider mixedAsyncMcpToolCallbackProvider() {
+			McpAsyncClient mockClient = mock(McpAsyncClient.class);
+			McpSchema.Tool mockTool = mock(McpSchema.Tool.class);
+			when(mockTool.name()).thenReturn("legacy_async_tool");
+			when(mockTool.description()).thenReturn("Legacy Async Tool");
+			when(mockClient.getClientInfo())
+				.thenReturn(McpSchema.Implementation.builder("legacy-async", "1.0.0").build());
+			when(mockClient.getClientCapabilities()).thenReturn(McpSchema.ClientCapabilities.builder().build());
+			when(mockClient.listTools())
+				.thenReturn(Mono.just(McpSchema.ListToolsResult.builder(List.of(mockTool)).build()));
+
+			return AsyncMcpToolCallbackProvider.builder()
+				.mcpClients(List.of(mockClient))
+				.modernToolCallbackProvider(this.embeddedAsyncModernProvider)
 				.build();
 		}
 

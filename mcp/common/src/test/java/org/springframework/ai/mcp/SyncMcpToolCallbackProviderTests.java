@@ -27,6 +27,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -473,6 +474,44 @@ class SyncMcpToolCallbackProviderTests {
 
 		assertThatThrownBy(provider::getToolCallbacks).isInstanceOf(IllegalStateException.class)
 			.hasMessageContaining("search");
+	}
+
+	@Test
+	void hasModernToolCallbackProviderReflectsConfiguration() {
+		SyncMcpToolCallbackProvider withoutModern = SyncMcpToolCallbackProvider.builder().build();
+		SyncMcpToolCallbackProvider withModern = SyncMcpToolCallbackProvider.builder()
+			.modernToolCallbackProvider(mock(ToolCallbackProvider.class))
+			.build();
+
+		assertThat(withoutModern.hasModernToolCallbackProvider()).isFalse();
+		assertThat(withModern.hasModernToolCallbackProvider()).isTrue();
+	}
+
+	@Test
+	void getToolCallbacksExcludingModernSkipsModernProviderWithoutQueryingIt() {
+		stubLegacyClientWithTool("legacy_tool");
+		ToolCallbackProvider modernProvider = mock(ToolCallbackProvider.class);
+
+		SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
+			.mcpClients(this.mcpClient)
+			.modernToolCallbackProvider(modernProvider)
+			.build();
+
+		ToolCallback[] legacyOnly = provider.getToolCallbacks(false);
+
+		assertThat(legacyOnly).extracting(callback -> callback.getToolDefinition().name())
+			.containsExactly("legacy_tool");
+		verifyNoInteractions(modernProvider);
+
+		ToolCallback modernTool = toolCallbackNamed("modern_tool");
+		when(modernProvider.getToolCallbacks()).thenReturn(new ToolCallback[] { modernTool });
+
+		ToolCallback[] allCallbacks = provider.getToolCallbacks();
+
+		assertThat(allCallbacks).extracting(callback -> callback.getToolDefinition().name())
+			.containsExactly("legacy_tool", "modern_tool");
+		verify(this.mcpClient, times(1)).listTools();
+		verify(modernProvider, times(1)).getToolCallbacks();
 	}
 
 	private void stubLegacyClientWithTool(String toolName) {

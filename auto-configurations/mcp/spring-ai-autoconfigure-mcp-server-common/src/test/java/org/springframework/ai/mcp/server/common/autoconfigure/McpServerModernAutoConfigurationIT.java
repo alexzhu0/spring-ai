@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 
+import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
@@ -41,6 +42,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import reactor.core.publisher.Mono;
 
+import org.springframework.ai.mcp.SyncMcpToolCallbackProvider;
 import org.springframework.ai.mcp.annotation.McpArg;
 import org.springframework.ai.mcp.annotation.McpComplete;
 import org.springframework.ai.mcp.annotation.McpPrompt;
@@ -61,6 +63,7 @@ import org.springframework.ai.mcp.server.common.autoconfigure.annotations.Modern
 import org.springframework.ai.mcp.server.common.autoconfigure.annotations.StatelessServerSpecificationFactoryAutoConfiguration;
 import org.springframework.ai.mcp.server.common.autoconfigure.properties.McpServerModernProperties;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -74,6 +77,9 @@ import org.springframework.core.annotation.Order;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * @author Christian Tzolov
@@ -673,6 +679,49 @@ class McpServerModernAutoConfigurationIT {
 				assertThat(context.getBean(InMemoryAsyncResourceRepository.class).supportsCompletion()).isFalse();
 				assertThat(context.getBean(InMemoryAsyncPromptRepository.class).supportsCompletion()).isFalse();
 			});
+	}
+
+	@Test
+	@ExtendWith(OutputCaptureExtension.class)
+	void exposeMcpClientToolsSkipsModernClientToolsWhileExposingLegacyOnes(CapturedOutput output) {
+		this.contextRunner.withPropertyValues("spring.ai.mcp.server.expose-mcp-client-tools=true")
+			.withUserConfiguration(MixedLegacyAndModernClientToolsConfiguration.class)
+			.run(context -> {
+				assertThat(context).hasNotFailed();
+				InMemorySyncToolRepository tools = context.getBean(InMemorySyncToolRepository.class);
+				assertThat(tools.list(null, null).tools()).extracting(McpSchema.Tool::name)
+					.containsExactly("legacy_tool");
+				verifyNoInteractions(
+						context.getBean(MixedLegacyAndModernClientToolsConfiguration.class).embeddedModernProvider);
+				assertThat(output).contains("Found modern MCP client tools.");
+			});
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	static class MixedLegacyAndModernClientToolsConfiguration {
+
+		final ToolCallbackProvider embeddedModernProvider = mock(ToolCallbackProvider.class);
+
+		@Bean
+		SyncMcpToolCallbackProvider mixedMcpToolCallbackProvider() {
+			McpSyncClient mockClient = mock(McpSyncClient.class);
+			io.modelcontextprotocol.spec.McpSchema.Tool mockTool = mock(
+					io.modelcontextprotocol.spec.McpSchema.Tool.class);
+			when(mockTool.name()).thenReturn("legacy_tool");
+			when(mockTool.description()).thenReturn("Legacy Tool");
+			when(mockClient.getClientInfo())
+				.thenReturn(io.modelcontextprotocol.spec.McpSchema.Implementation.builder("legacy", "1.0.0").build());
+			when(mockClient.getClientCapabilities())
+				.thenReturn(io.modelcontextprotocol.spec.McpSchema.ClientCapabilities.builder().build());
+			when(mockClient.listTools())
+				.thenReturn(io.modelcontextprotocol.spec.McpSchema.ListToolsResult.builder(List.of(mockTool)).build());
+
+			return SyncMcpToolCallbackProvider.builder()
+				.mcpClients(List.of(mockClient))
+				.modernToolCallbackProvider(this.embeddedModernProvider)
+				.build();
+		}
+
 	}
 
 	@Configuration

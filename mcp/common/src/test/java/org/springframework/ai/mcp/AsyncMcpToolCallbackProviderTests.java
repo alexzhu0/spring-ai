@@ -20,10 +20,15 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.ToolCallbackProvider;
+import org.springframework.ai.tool.definition.DefaultToolDefinition;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -456,6 +461,53 @@ class AsyncMcpToolCallbackProviderTests {
 
 		assertThat(callbacks).hasSize(1);
 		assertThat(callbacks[0].getToolDefinition().name()).isEqualTo("custom_tool1");
+	}
+
+	@Test
+	void hasModernToolCallbackProviderReflectsConfiguration() {
+		AsyncMcpToolCallbackProvider withoutModern = AsyncMcpToolCallbackProvider.builder().build();
+		AsyncMcpToolCallbackProvider withModern = AsyncMcpToolCallbackProvider.builder()
+			.modernToolCallbackProvider(mock(ToolCallbackProvider.class))
+			.build();
+
+		assertThat(withoutModern.hasModernToolCallbackProvider()).isFalse();
+		assertThat(withModern.hasModernToolCallbackProvider()).isTrue();
+	}
+
+	@Test
+	void getToolCallbacksExcludingModernSkipsModernProviderWithoutQueryingIt() {
+		when(this.mcpClient.getClientInfo()).thenReturn(Implementation.builder("testClient", "1.0.0").build());
+		when(this.mcpClient.getClientCapabilities()).thenReturn(new ClientCapabilities(null, null, null, null));
+		Tool legacyTool = mock(Tool.class);
+		when(legacyTool.name()).thenReturn("legacy_tool");
+		ListToolsResult listToolsResult = mock(ListToolsResult.class);
+		when(listToolsResult.tools()).thenReturn(List.of(legacyTool));
+		when(this.mcpClient.listTools()).thenReturn(Mono.just(listToolsResult));
+
+		ToolCallbackProvider modernProvider = mock(ToolCallbackProvider.class);
+
+		AsyncMcpToolCallbackProvider provider = AsyncMcpToolCallbackProvider.builder()
+			.mcpClients(this.mcpClient)
+			.modernToolCallbackProvider(modernProvider)
+			.build();
+
+		ToolCallback[] legacyOnly = provider.getToolCallbacks(false);
+
+		assertThat(legacyOnly).extracting(callback -> callback.getToolDefinition().name())
+			.containsExactly("legacy_tool");
+		verifyNoInteractions(modernProvider);
+
+		ToolCallback modernTool = mock(ToolCallback.class);
+		when(modernTool.getToolDefinition()).thenReturn(
+				DefaultToolDefinition.builder().name("modern_tool").description("modern").inputSchema("{}").build());
+		when(modernProvider.getToolCallbacks()).thenReturn(new ToolCallback[] { modernTool });
+
+		ToolCallback[] allCallbacks = provider.getToolCallbacks();
+
+		assertThat(allCallbacks).extracting(callback -> callback.getToolDefinition().name())
+			.containsExactly("legacy_tool", "modern_tool");
+		verify(this.mcpClient, times(1)).listTools();
+		verify(modernProvider, times(1)).getToolCallbacks();
 	}
 
 }

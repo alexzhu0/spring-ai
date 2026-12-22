@@ -139,14 +139,13 @@ A `transportContextProvider` of a shared client must therefore read the caller o
 [[mcp-modern-re-exposed-tools]]
 [WARNING]
 ====
-Do not re-expose the tools of a modern connection from an MCP server of the same application with `spring.ai.mcp.server.expose-mcp-client-tools=true`.
-The server takes the tool callbacks once, when it starts, outside of any request.
-The tools are therefore listed for no caller, and the callbacks stay bound to the client of that one resolution.
+Tools of modern MCP connections are not re-exposed by an MCP server in the same application, even when `spring.ai.mcp.server.expose-mcp-client-tools=true` is set.
+The server collects `ToolCallback` beans once at startup, outside of any request, whereas modern MCP connections resolve their tools per request for the current caller.
+Re-exposing them at startup would list tools with no caller and bind every callback to a single startup client, risking confused-deputy access across callers.
 
-Every caller of the server then sees the tools that the downstream server shows to no caller, and the tools are called on behalf of no caller.
-A client customizer that supplies a credential of the application when there is no caller, such as that of a service account, lends that credential to every caller of the server.
+When `spring.ai.mcp.server.expose-mcp-client-tools=true` is enabled alongside modern MCP client connections, legacy MCP client tools are still re-exposed while modern MCP client callbacks and providers are skipped with a warning and their downstream servers are not queried at startup.
 
-To call the tools of a modern server for the callers of your own server, resolve them in your own tool method, for the caller of each request, as described above.
+To expose tools backed by a modern MCP server from your own MCP server, inject the tool callback provider and resolve the tools per request inside your own `@McpTool` method for the caller of each request.
 ====
 
 === Streaming Responses

@@ -9,9 +9,11 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.content.Media;
+import org.springframework.ai.util.JacksonUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -60,6 +62,42 @@ class AssistantMessageTests {
 		assertThat(copy.getText()).isEqualTo("hello");
 		assertThat(copy.getMetadata()).containsEntry("k", "v");
 		assertThat(copy.getToolCalls()).containsExactly(toolCall);
+	}
+
+	@Test
+	void toolCallFourArgConstructorDefaultsIndexToNull() {
+		AssistantMessage.ToolCall toolCall = new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{}");
+
+		assertThat(toolCall.index()).isNull();
+		assertThat(toolCall).isEqualTo(new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{}", null));
+	}
+
+	@Test
+	void toolCallFiveArgConstructorPreservesIndex() {
+		AssistantMessage.ToolCall toolCall = new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{}", 2);
+
+		assertThat(toolCall.index()).isEqualTo(2);
+	}
+
+	@Test
+	void toolCallJsonRoundTripWithAndWithoutIndex() {
+		JsonMapper mapper = JacksonUtils.getDefaultJsonMapper();
+
+		AssistantMessage.ToolCall withoutIndex = new AssistantMessage.ToolCall("call_1", "function", "getWeather",
+				"{}");
+		String jsonWithoutIndex = mapper.writeValueAsString(withoutIndex);
+		assertThat(jsonWithoutIndex).doesNotContain("\"index\"");
+		assertThat(mapper.readValue(jsonWithoutIndex, AssistantMessage.ToolCall.class)).isEqualTo(withoutIndex);
+
+		AssistantMessage.ToolCall withIndex = new AssistantMessage.ToolCall("call_2", "function", "getTime", "{}", 1);
+		String jsonWithIndex = mapper.writeValueAsString(withIndex);
+		assertThat(jsonWithIndex).contains("\"index\":1");
+		assertThat(mapper.readValue(jsonWithIndex, AssistantMessage.ToolCall.class)).isEqualTo(withIndex);
+
+		String legacyJson = "{\"id\":\"call_3\",\"type\":\"function\",\"name\":\"search\",\"arguments\":\"{}\"}";
+		AssistantMessage.ToolCall fromLegacyJson = mapper.readValue(legacyJson, AssistantMessage.ToolCall.class);
+		assertThat(fromLegacyJson).isEqualTo(new AssistantMessage.ToolCall("call_3", "function", "search", "{}", null));
+		assertThat(fromLegacyJson.index()).isNull();
 	}
 
 	@Test

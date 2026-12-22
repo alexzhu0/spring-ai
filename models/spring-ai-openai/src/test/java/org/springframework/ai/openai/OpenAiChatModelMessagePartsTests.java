@@ -437,18 +437,21 @@ class OpenAiChatModelMessagePartsTests {
 		assertThat(responses.get(2).getResult().getOutput().getParts())
 			.containsExactly(StreamingParts.partial(TextPart.of("Let me "), 1));
 		assertThat(responses.get(2).getResult().getOutput().getText()).isEqualTo("Let me ");
-		// The argument deltas carry the id and name of the call, and are not tool calls
+		// The argument deltas carry the id, name, and native chunk index of the call, and
+		// are not tool calls
 		assertThat(responses.get(4).getResult().getOutput().getParts()).containsExactly(StreamingParts.partial(
-				ToolCallPart.of(new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{\"city\":")), 2));
+				ToolCallPart.of(new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{\"city\":", 0)),
+				2));
 		assertThat(responses.get(5).getResult().getOutput().getParts()).containsExactly(StreamingParts.partial(
-				ToolCallPart.of(new AssistantMessage.ToolCall("call_1", "function", "getWeather", "\"Seoul\"}")), 2));
+				ToolCallPart.of(new AssistantMessage.ToolCall("call_1", "function", "getWeather", "\"Seoul\"}", 0)),
+				2));
 		assertThat(responses.subList(4, 6)).allSatisfy(response -> {
 			assertThat(response.hasToolCalls()).isFalse();
 			assertThat(response.getResult().getOutput().getText()).isEmpty();
 		});
 		List<MessagePart> lastParts = responses.get(6).getResult().getOutput().getParts();
 		assertThat(lastParts).containsExactly(StreamingParts.complete(new ToolCallPart(
-				new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{\"city\":\"Seoul\"}"),
+				new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{\"city\":\"Seoul\"}", 0),
 				EXTRA_CONTENT_PAYLOAD, Map.of()), 2));
 		assertThat(responses.get(6).hasToolCalls()).isTrue();
 		// Legacy per-chunk cumulative metadata is still there
@@ -459,7 +462,7 @@ class OpenAiChatModelMessagePartsTests {
 		assertThat(aggregated.getParts()).containsExactly(ReasoningPart.of("Think first."),
 				TextPart.of("Let me check."),
 				new ToolCallPart(
-						new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{\"city\":\"Seoul\"}"),
+						new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{\"city\":\"Seoul\"}", 0),
 						EXTRA_CONTENT_PAYLOAD, Map.of()));
 		assertThat(aggregated.getText()).isEqualTo("Let me check.");
 
@@ -494,7 +497,7 @@ class OpenAiChatModelMessagePartsTests {
 
 		AssistantMessage aggregated = aggregatedRef.get().getResult().getOutput();
 		assertThat(aggregated.getParts()).containsExactly(ReasoningPart.of("Think. More."),
-				ToolCallPart.of(new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{}")));
+				ToolCallPart.of(new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{}", 0)));
 	}
 
 	@Test
@@ -618,30 +621,29 @@ class OpenAiChatModelMessagePartsTests {
 			.containsExactly(
 					List.of(StreamingParts.partial(
 							ToolCallPart
-								.of(new AssistantMessage.ToolCall("call_a", "function", "getWeather", "{\"city\":")),
+								.of(new AssistantMessage.ToolCall("call_a", "function", "getWeather", "{\"city\":", 0)),
 							0)),
-					List.of(StreamingParts.partial(
-							ToolCallPart.of(new AssistantMessage.ToolCall("call_b", "function", "getTime", "{\"tz\":")),
-							1)),
+					List.of(StreamingParts.partial(ToolCallPart
+						.of(new AssistantMessage.ToolCall("call_b", "function", "getTime", "{\"tz\":", 0)), 1)),
 					List.of(StreamingParts.partial(
 							ToolCallPart
-								.of(new AssistantMessage.ToolCall("call_a", "function", "getWeather", "\"Paris\"}")),
+								.of(new AssistantMessage.ToolCall("call_a", "function", "getWeather", "\"Paris\"}", 0)),
 							0)),
 					List.of(StreamingParts.partial(
-							ToolCallPart.of(new AssistantMessage.ToolCall("call_b", "function", "getTime", "\"CET\"}")),
+							ToolCallPart
+								.of(new AssistantMessage.ToolCall("call_b", "function", "getTime", "\"CET\"}", 0)),
 							1)));
 
 		// Both choices are merged into one chunk, each with its complete tool call at the
 		// index of its deltas
 		ChatResponse merged = responses.get(4);
 		assertThat(merged.getResults()).hasSize(2);
-		assertThat(merged.getResults().get(0).getOutput().getParts())
-			.containsExactly(StreamingParts.complete(
-					ToolCallPart
-						.of(new AssistantMessage.ToolCall("call_a", "function", "getWeather", "{\"city\":\"Paris\"}")),
-					0));
+		assertThat(merged.getResults().get(0).getOutput().getParts()).containsExactly(StreamingParts.complete(
+				ToolCallPart
+					.of(new AssistantMessage.ToolCall("call_a", "function", "getWeather", "{\"city\":\"Paris\"}", 0)),
+				0));
 		assertThat(merged.getResults().get(1).getOutput().getParts()).containsExactly(StreamingParts.complete(
-				ToolCallPart.of(new AssistantMessage.ToolCall("call_b", "function", "getTime", "{\"tz\":\"CET\"}")),
+				ToolCallPart.of(new AssistantMessage.ToolCall("call_b", "function", "getTime", "{\"tz\":\"CET\"}", 0)),
 				1));
 	}
 
@@ -666,6 +668,50 @@ class OpenAiChatModelMessagePartsTests {
 	}
 
 	@Test
+	void streamingParallelToolCallsPreserveNativeChunkIndices() {
+		List<ChatCompletionChunk> chunks = List.of(streamingChunk(
+				delta -> delta.toolCalls(List.of(toolCallDelta(0L, "call_0", "getWeather", "{\"city\":"))), null),
+				streamingChunk(delta -> delta.toolCalls(List.of(toolCallDelta(1L, "call_1", "getTime", "{\"tz\":"))),
+						null),
+				streamingChunk(delta -> delta.toolCalls(List.of(toolCallDelta(0L, null, null, "\"Paris\"}"))), null),
+				streamingChunk(delta -> delta.toolCalls(List.of(toolCallDelta(1L, null, null, "\"CET\"}"))), null),
+				streamingChunk(delta -> {
+				}, ChatCompletionChunk.Choice.FinishReason.TOOL_CALLS));
+
+		AtomicReference<ChatResponse> aggregatedRef = new AtomicReference<>();
+		List<ChatResponse> responses = new MessageAggregator().aggregate(streamResponses(chunks), aggregatedRef::set)
+			.collectList()
+			.block();
+
+		assertThat(responses).hasSize(5);
+		assertThat(responses.subList(0, 4)).extracting(response -> response.getResult().getOutput().getParts())
+			.containsExactly(
+					List.of(StreamingParts.partial(
+							ToolCallPart
+								.of(new AssistantMessage.ToolCall("call_0", "function", "getWeather", "{\"city\":", 0)),
+							0)),
+					List.of(StreamingParts.partial(ToolCallPart
+						.of(new AssistantMessage.ToolCall("call_1", "function", "getTime", "{\"tz\":", 1)), 1)),
+					List.of(StreamingParts.partial(
+							ToolCallPart
+								.of(new AssistantMessage.ToolCall("call_0", "function", "getWeather", "\"Paris\"}", 0)),
+							0)),
+					List.of(StreamingParts.partial(
+							ToolCallPart
+								.of(new AssistantMessage.ToolCall("call_1", "function", "getTime", "\"CET\"}", 1)),
+							1)));
+
+		List<AssistantMessage.ToolCall> completedCalls = responses.get(4).getResult().getOutput().getToolCalls();
+		assertThat(completedCalls).containsExactly(
+				new AssistantMessage.ToolCall("call_0", "function", "getWeather", "{\"city\":\"Paris\"}", 0),
+				new AssistantMessage.ToolCall("call_1", "function", "getTime", "{\"tz\":\"CET\"}", 1));
+
+		assertThat(aggregatedRef.get().getResult().getOutput().getToolCalls()).containsExactly(
+				new AssistantMessage.ToolCall("call_0", "function", "getWeather", "{\"city\":\"Paris\"}", 0),
+				new AssistantMessage.ToolCall("call_1", "function", "getTime", "{\"tz\":\"CET\"}", 1));
+	}
+
+	@Test
 	void streamingToolCallWithoutIndexInOneChunkStreamsNoDeltaButTheCompleteCall() throws Exception {
 		// Some OpenAI-compatible servers omit the index of a tool call sent in one chunk
 		ChatCompletionChunk.Choice.Delta.ToolCall withoutIndex = ObjectMappers.jsonMapper()
@@ -686,11 +732,17 @@ class OpenAiChatModelMessagePartsTests {
 		assertThat(responses.get(0).getResult().getOutput().getParts()).noneMatch(StreamingParts::isPartial);
 		assertThat(aggregatedRef.get().getResult().getOutput().getToolCalls())
 			.containsExactly(new AssistantMessage.ToolCall("call_1", "function", "getWeather", "{\"city\":\"Paris\"}"));
+		assertThat(aggregatedRef.get().getResult().getOutput().getToolCalls().get(0).index()).isNull();
 	}
 
 	// -- helpers --
 
 	private static ChatCompletionChunk.Choice.Delta.ToolCall toolCallDelta(String id, String name, String arguments) {
+		return toolCallDelta(0L, id, name, arguments);
+	}
+
+	private static ChatCompletionChunk.Choice.Delta.ToolCall toolCallDelta(long index, String id, String name,
+			String arguments) {
 		ChatCompletionChunk.Choice.Delta.ToolCall.Function.Builder function = ChatCompletionChunk.Choice.Delta.ToolCall.Function
 			.builder()
 			.arguments(arguments);
@@ -698,7 +750,7 @@ class OpenAiChatModelMessagePartsTests {
 			function.name(name);
 		}
 		ChatCompletionChunk.Choice.Delta.ToolCall.Builder toolCall = ChatCompletionChunk.Choice.Delta.ToolCall.builder()
-			.index(0L)
+			.index(index)
 			.function(function.build());
 		if (id != null) {
 			toolCall.id(id);

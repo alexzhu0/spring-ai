@@ -89,12 +89,32 @@ class SessionEventCodecTests {
 	void toolCallsRoundTrip() {
 		AssistantMessage decoded = (AssistantMessage) roundTrip(AssistantMessage.builder()
 			.content("calling")
-			.toolCalls(List.of(new ToolCall("c1", "function", "get_weather", "{\"city\":\"Sofia\"}")))
+			.toolCalls(List.of(new ToolCall("c1", "function", "get_weather", "{\"city\":\"Sofia\"}"),
+					new ToolCall("c2", "function", "get_time", "{\"tz\":\"UTC\"}", 1)))
 			.build());
 
 		assertThat(decoded.getText()).isEqualTo("calling");
-		assertThat(decoded.getToolCalls())
-			.containsExactly(new ToolCall("c1", "function", "get_weather", "{\"city\":\"Sofia\"}"));
+		assertThat(decoded.getToolCalls()).containsExactly(
+				new ToolCall("c1", "function", "get_weather", "{\"city\":\"Sofia\"}"),
+				new ToolCall("c2", "function", "get_time", "{\"tz\":\"UTC\"}", 1));
+		assertThat(decoded.getToolCalls().get(0).index()).isNull();
+		assertThat(decoded.getToolCalls().get(1).index()).isEqualTo(1);
+	}
+
+	@Test
+	void toolCallWithoutIndexOmitsIndexInJsonAndDecodesLegacyFourFieldPayload() {
+		SessionEvent event = SessionEvent.builder()
+			.sessionId("s")
+			.message(AssistantMessage.builder()
+				.toolCalls(List.of(new ToolCall("c1", "function", "get_weather", "{}")))
+				.build())
+			.build();
+		EncodedEvent encoded = this.codec.encode(event);
+
+		assertThat(encoded.payload()).doesNotContain("\"index\"");
+
+		AssistantMessage decoded = (AssistantMessage) this.codec.decode(encoded).sessionId("s").build().getMessage();
+		assertThat(decoded.getToolCalls()).containsExactly(new ToolCall("c1", "function", "get_weather", "{}"));
 	}
 
 	@Test

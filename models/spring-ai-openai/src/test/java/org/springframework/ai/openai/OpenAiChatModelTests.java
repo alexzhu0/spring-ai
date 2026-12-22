@@ -189,6 +189,7 @@ class OpenAiChatModelTests {
 			assertThat(toolCall.id()).isEqualTo("call_1");
 			assertThat(toolCall.name()).isEqualTo("get_current_weather");
 			assertThat(toolCall.arguments()).isEqualTo("{\"location\":\"Seoul\"}");
+			assertThat(toolCall.index()).isNull();
 		});
 		assertThat(toolCallProperties(assistantMessage, "call_1")).containsEntry("extra_content",
 				Map.of("google", Map.of("thought_signature", "signature-123")));
@@ -268,6 +269,7 @@ class OpenAiChatModelTests {
 			assertThat(toolCall.id()).isEqualTo("call_1");
 			assertThat(toolCall.name()).isEqualTo("get_current_weather");
 			assertThat(toolCall.arguments()).isEqualTo("{\"location\":\"Seoul\"}");
+			assertThat(toolCall.index()).isZero();
 		});
 		assertThat(toolCallProperties(assistantMessage, "call_1")).containsEntry("extra_content",
 				Map.of("google", Map.of("thought_signature", "signature-123")));
@@ -353,6 +355,7 @@ class OpenAiChatModelTests {
 			assertThat(toolCall.id()).isEqualTo("call_1");
 			assertThat(toolCall.name()).isEqualTo("get_current_weather");
 			assertThat(toolCall.arguments()).isEqualTo("{\"location\":\"Seoul\"}");
+			assertThat(toolCall.index()).isZero();
 		});
 	}
 

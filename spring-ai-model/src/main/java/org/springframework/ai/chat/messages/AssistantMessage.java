@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.jspecify.annotations.Nullable;
 
 import org.springframework.ai.chat.messages.part.MediaPart;
@@ -157,7 +158,42 @@ public class AssistantMessage extends AbstractMessage implements MediaContent {
 		return new Builder<>();
 	}
 
-	public record ToolCall(String id, String type, String name, String arguments) {
+	/**
+	 * A tool call requested by the model.
+	 *
+	 * @param id the tool call identifier
+	 * @param type the tool call type
+	 * @param name the name of the tool to call
+	 * @param arguments the JSON-encoded arguments for the tool call
+	 * @param index the native per-chunk index emitted by streaming providers, or
+	 * {@code null} when not applicable
+	 */
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record ToolCall(String id, String type, String name, String arguments, @Nullable Integer index) {
+
+		/**
+		 * Creates a {@link ToolCall} with an optional native streaming chunk index.
+		 * @param id the tool call identifier
+		 * @param type the tool call type
+		 * @param name the name of the tool to call
+		 * @param arguments the JSON-encoded arguments for the tool call
+		 * @param index the native per-chunk index emitted by streaming providers, or
+		 * {@code null} when not applicable
+		 * @since 2.1.2
+		 */
+		public ToolCall {
+		}
+
+		/**
+		 * Creates a {@link ToolCall} without a streaming chunk index.
+		 * @param id the tool call identifier
+		 * @param type the tool call type
+		 * @param name the name of the tool to call
+		 * @param arguments the JSON-encoded arguments for the tool call
+		 */
+		public ToolCall(String id, String type, String name, String arguments) {
+			this(id, type, name, arguments, null);
+		}
 
 	}
 

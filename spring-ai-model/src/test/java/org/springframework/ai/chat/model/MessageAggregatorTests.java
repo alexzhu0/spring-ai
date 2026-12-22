@@ -113,7 +113,7 @@ class MessageAggregatorTests {
 
 	@Test
 	void toolCallDeltasAreSkippedAndOnlyTheCompleteCallIsAggregated() {
-		ToolCall complete = new ToolCall("call_1", "function", "getWeather", "{\"city\":\"Paris\"}");
+		ToolCall complete = new ToolCall("call_1", "function", "getWeather", "{\"city\":\"Paris\"}", 0);
 		Flux<ChatResponse> responses = Flux.just(indexed("msg_1", StreamingParts.partial(TextPart.of("Checking."), 0)),
 				indexed("msg_1", StreamingParts.partial(toolCallDelta(""), 1)),
 				indexed("msg_1", StreamingParts.partial(toolCallDelta("{\"city\":\"Pa"), 1)),
@@ -124,6 +124,7 @@ class MessageAggregatorTests {
 
 		assertThat(output.getParts()).containsExactly(TextPart.of("Checking."), ToolCallPart.of(complete));
 		assertThat(output.getToolCalls()).containsExactly(complete);
+		assertThat(output.getToolCalls().get(0).index()).isZero();
 	}
 
 	@Test

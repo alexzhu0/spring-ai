@@ -303,7 +303,8 @@ public final class OpenAiChatModel implements ChatModel {
 			RateLimit rateLimit) {
 		List<Generation> generations = chatCompletion.choices()
 			.stream()
-			.map(choice -> buildGeneration(choice, choiceMetadata(chatCompletion.id(), choice), request, null))
+			.map(choice -> buildGeneration(choice, choiceMetadata(chatCompletion.id(), choice), request, null,
+					List.of()))
 			.toList();
 		return new ChatResponse(generations,
 				chatResponseMetadataFrom(chatCompletion, currentUsage(chatCompletion), rateLimit));
@@ -405,8 +406,7 @@ public final class OpenAiChatModel implements ChatModel {
 		List<ChatCompletionChunk> toolCallChunks = new ArrayList<>();
 		return chunks.concatMapIterable(chunk -> {
 			if (toolCallChunks.isEmpty() && !ChunkMerger.hasToolCall(chunk)) {
-				return List
-					.of(toStreamedChatResponse(ChunkMerger.chunkToChatCompletion(chunk), request, streamAccumulator));
+				return List.of(toStreamedChatResponse(chunk, request, streamAccumulator));
 			}
 			toolCallChunks.add(chunk);
 			List<ChatResponse> responses = new ArrayList<>(2);
@@ -427,7 +427,7 @@ public final class OpenAiChatModel implements ChatModel {
 
 	private ChatResponse mergeToolCallChunks(List<ChatCompletionChunk> toolCallChunks,
 			ChatCompletionCreateParams request, StreamAccumulator streamAccumulator) {
-		ChatCompletion merged = ChunkMerger.chunkToChatCompletion(ChunkMerger.mergeChunks(toolCallChunks));
+		ChatCompletionChunk merged = ChunkMerger.mergeChunks(toolCallChunks);
 		toolCallChunks.clear();
 		return toStreamedChatResponse(merged, request, streamAccumulator);
 	}
@@ -463,18 +463,38 @@ public final class OpenAiChatModel implements ChatModel {
 				: new ChatResponse(generations, ChatResponseMetadata.builder().id(id).build());
 	}
 
-	private ChatResponse toStreamedChatResponse(ChatCompletion chatCompletion, ChatCompletionCreateParams request,
+	private ChatResponse toStreamedChatResponse(ChatCompletionChunk chunk, ChatCompletionCreateParams request,
 			StreamAccumulator streamAccumulator) {
+		ChatCompletion chatCompletion = ChunkMerger.chunkToChatCompletion(chunk);
+		Map<Long, List<@Nullable Integer>> toolCallIndices = toolCallIndices(chunk);
 		String id = chatCompletion.id();
 		List<Generation> generations = chatCompletion.choices()
 			.stream()
 			.map(choice -> buildGeneration(choice, streamedChoiceMetadata(id, choice, streamAccumulator), request,
-					streamAccumulator.partIndexer(id)))
+					streamAccumulator.partIndexer(id), toolCallIndices.getOrDefault(choice.index(), List.of())))
 			.toList();
 		// Reading the rate limit here would mean the raw streaming call, whose
 		// blocking StreamResponse would hold a worker for the whole stream.
 		return new ChatResponse(generations,
 				chatResponseMetadataFrom(chatCompletion, currentUsage(chatCompletion), new EmptyRateLimit()));
+	}
+
+	private static Map<Long, List<@Nullable Integer>> toolCallIndices(ChatCompletionChunk chunk) {
+		Map<Long, List<@Nullable Integer>> indicesByChoice = null;
+		for (Choice choice : chunk.choices()) {
+			List<ToolCall> toolCalls = choice.delta().toolCalls().orElse(List.of());
+			if (!toolCalls.isEmpty()) {
+				if (indicesByChoice == null) {
+					indicesByChoice = new LinkedHashMap<>();
+				}
+				List<@Nullable Integer> indices = new ArrayList<>(toolCalls.size());
+				for (ToolCall toolCall : toolCalls) {
+					indices.add(toolCall._index().asKnown().map(Math::toIntExact).orElse(null));
+				}
+				indicesByChoice.put(choice.index(), indices);
+			}
+		}
+		return (indicesByChoice != null) ? indicesByChoice : Map.of();
 	}
 
 	private static Map<String, Object> streamedChoiceMetadata(String id, ChatCompletion.Choice choice,
@@ -498,13 +518,15 @@ public final class OpenAiChatModel implements ChatModel {
 	 * see {@link StreamingPartIndexer}.
 	 */
 	private Generation buildGeneration(ChatCompletion.Choice choice, Map<String, Object> metadata,
-			ChatCompletionCreateParams request, @Nullable StreamingPartIndexer partIndexer) {
+			ChatCompletionCreateParams request, @Nullable StreamingPartIndexer partIndexer,
+			List<@Nullable Integer> toolCallIndices) {
 		ChatCompletionMessage message = choice.message();
 		Map<String, String> toolCallAdditionalProperties = extractToolCallAdditionalProperties(message);
 		ChatCompletionAudio audioOutput = audioOutput(message, request);
 
 		var assistantMessage = AssistantMessage.builder()
-			.parts(assistantParts(choice, audioOutput, request, toolCallAdditionalProperties, partIndexer))
+			.parts(assistantParts(choice, audioOutput, request, toolCallAdditionalProperties, partIndexer,
+					toolCallIndices))
 			.properties(assistantMessageMetadata(metadata, toolCallAdditionalProperties))
 			.build();
 		return new Generation(assistantMessage, generationMetadata(choice, audioOutput));
@@ -516,7 +538,8 @@ public final class OpenAiChatModel implements ChatModel {
 	 */
 	private static List<MessagePart> assistantParts(ChatCompletion.Choice choice,
 			@Nullable ChatCompletionAudio audioOutput, ChatCompletionCreateParams request,
-			Map<String, String> toolCallAdditionalProperties, @Nullable StreamingPartIndexer partIndexer) {
+			Map<String, String> toolCallAdditionalProperties, @Nullable StreamingPartIndexer partIndexer,
+			List<@Nullable Integer> toolCallIndices) {
 		List<MessagePart> parts = new ArrayList<>();
 		String reasoning = getReasoningContent(choice);
 		// hasLength, not hasText: a streamed reasoning delta is often a single
@@ -531,7 +554,7 @@ public final class OpenAiChatModel implements ChatModel {
 		if (StringUtils.hasLength(text)) {
 			parts.add(TextPart.of(text));
 		}
-		parts.addAll(toolCallParts(choice.message(), toolCallAdditionalProperties));
+		parts.addAll(toolCallParts(choice.message(), toolCallAdditionalProperties, toolCallIndices));
 		if (audioOutput != null) {
 			parts.add(MediaPart.of(audioMedia(audioOutput, request)));
 		}
@@ -652,13 +675,17 @@ public final class OpenAiChatModel implements ChatModel {
 	 * are dropped.
 	 */
 	private static List<MessagePart> toolCallParts(ChatCompletionMessage message,
-			Map<String, String> toolCallAdditionalProperties) {
-		return message.toolCalls()
-			.orElse(List.of())
-			.stream()
-			.flatMap(toolCall -> toolCall.function().stream())
-			.map(functionToolCall -> toolCallPart(functionToolCall, toolCallAdditionalProperties))
-			.toList();
+			Map<String, String> toolCallAdditionalProperties, List<@Nullable Integer> toolCallIndices) {
+		List<ChatCompletionMessageToolCall> toolCalls = message.toolCalls().orElse(List.of());
+		List<MessagePart> parts = new ArrayList<>();
+		for (int i = 0; i < toolCalls.size(); i++) {
+			Optional<ChatCompletionMessageFunctionToolCall> functionToolCall = toolCalls.get(i).function();
+			if (functionToolCall.isPresent()) {
+				Integer index = (i < toolCallIndices.size()) ? toolCallIndices.get(i) : null;
+				parts.add(toolCallPart(functionToolCall.get(), toolCallAdditionalProperties, index));
+			}
+		}
+		return parts;
 	}
 
 	/**
@@ -666,12 +693,12 @@ public final class OpenAiChatModel implements ChatModel {
 	 * extra fields of the call, if any.
 	 */
 	private static MessagePart toolCallPart(ChatCompletionMessageFunctionToolCall call,
-			Map<String, String> toolCallAdditionalProperties) {
+			Map<String, String> toolCallAdditionalProperties, @Nullable Integer index) {
 		String additionalProperties = toolCallAdditionalProperties.get(call.id());
 		OpaquePayload payload = additionalProperties != null ? new OpaquePayload(CHAT_COMPLETIONS_PROVIDER,
 				PAYLOAD_TOOL_CALL_ADDITIONAL_PROPERTIES, additionalProperties) : null;
 		return new ToolCallPart(new AssistantMessage.ToolCall(call.id(), "function", call.function().name(),
-				call.function().arguments()), payload, Map.of());
+				call.function().arguments(), index), payload, Map.of());
 	}
 
 	private Map<String, String> extractToolCallAdditionalProperties(ChatCompletionMessage message) {
@@ -1709,23 +1736,23 @@ public final class OpenAiChatModel implements ChatModel {
 			if (index.isEmpty()) {
 				return null;
 			}
-			String key = responseId + ":" + choiceIndex + ":" + index.get();
+			int nativeIndex = Math.toIntExact(index.get());
+			String key = responseId + ":" + choiceIndex + ":" + nativeIndex;
 			String id = delta.id().orElse("");
 			String name = delta.function().flatMap(Function::name).orElse("");
 			String arguments = delta.function().flatMap(Function::arguments).orElse("");
 			if (StringUtils.hasText(id) && StringUtils.hasText(name)) {
 				// putIfAbsent: the merged call keeps the first id, should a server repeat
 				// a different one on later deltas.
-				this.toolCallByDeltaKey.putIfAbsent(key, new AssistantMessage.ToolCall(id, "function", name, ""));
+				this.toolCallByDeltaKey.putIfAbsent(key,
+						new AssistantMessage.ToolCall(id, "function", name, "", nativeIndex));
 			}
 			else if (arguments.isEmpty()) {
 				return null;
 			}
 			AssistantMessage.ToolCall toolCall = this.toolCallByDeltaKey.get(key);
-			return (toolCall != null)
-					? ToolCallPart
-						.of(new AssistantMessage.ToolCall(toolCall.id(), toolCall.type(), toolCall.name(), arguments))
-					: null;
+			return (toolCall != null) ? ToolCallPart.of(new AssistantMessage.ToolCall(toolCall.id(), toolCall.type(),
+					toolCall.name(), arguments, toolCall.index())) : null;
 		}
 
 	}

@@ -126,7 +126,7 @@ public class AsyncMcpToolProvider extends AbstractMcpToolProvider {
 							if (!ClassUtils.isPrimitiveOrWrapper(methodReturnType)
 									&& !ClassUtils.isSimpleValueType(methodReturnType)) {
 								toolBuilder.outputSchema(this.getJsonMapper(),
-										McpJsonSchemaGenerator.generateFromClass((Class<?>) typeArgument));
+										McpJsonSchemaGenerator.generateForOutputClass((Class<?>) typeArgument));
 							}
 						});
 					}

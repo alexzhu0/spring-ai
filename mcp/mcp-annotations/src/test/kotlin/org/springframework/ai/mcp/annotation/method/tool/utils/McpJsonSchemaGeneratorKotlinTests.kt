@@ -5,10 +5,12 @@
 
 package org.springframework.ai.mcp.annotation.method.tool.utils
 
+import io.modelcontextprotocol.json.schema.jackson3.DefaultJsonSchemaValidator
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.springframework.ai.mcp.annotation.McpTool
 import org.springframework.ai.mcp.annotation.McpToolParam
+import org.springframework.ai.util.JsonHelper
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 
@@ -54,6 +56,23 @@ class McpJsonSchemaGeneratorKotlinTests {
 		assertThat(properties["url"]).isNotNull()
 		assertThat(properties["\$completion"]).isNull()
 		assertThat(requiredNames(schemaNode["required"])).containsExactly("url")
+	}
+
+	@Test
+	fun `nullable Kotlin properties allow null in generated output schemas`() {
+		val schema = McpJsonSchemaGenerator.generateForOutputClass(SearchRequest::class.java)
+		val schemaNode = jsonMapper.readTree(schema)
+
+		assertThat(schemaNode["properties"]["query"]["type"].asString()).isEqualTo("string")
+		val filterTypes = schemaNode["properties"]["filter"]["type"].iterator().asSequence().map { it.asString() }.toList()
+		assertThat(filterTypes).containsExactlyInAnyOrder("string", "null")
+		assertThat(requiredNames(schemaNode["required"])).containsExactly("query")
+
+		val jsonHelper = JsonHelper()
+		val validator = DefaultJsonSchemaValidator()
+		val serialized = jsonHelper.fromJson(jsonHelper.toJson(SearchRequest("hello", null)), Any::class.java)
+		val validation = validator.validate(jsonHelper.fromJsonToMap(schema), serialized)
+		assertThat(validation.valid()).`as`("Kotlin data class with null property must validate: %s", validation.errorMessage()).isTrue()
 	}
 
 	private fun requiredNames(required: JsonNode?): List<String> {

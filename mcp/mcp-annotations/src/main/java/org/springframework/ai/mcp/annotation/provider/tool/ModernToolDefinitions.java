@@ -68,7 +68,7 @@ final class ModernToolDefinitions {
 		if (annotation.generateOutputSchema() && outcomeClass != null && !isProtocolResultType(outcomeClass)
 				&& !isVoid(outcomeClass) && !ClassUtils.isPrimitiveOrWrapper(outcomeClass)
 				&& !ClassUtils.isSimpleValueType(outcomeClass)) {
-			toolBuilder.outputSchema(jsonMapper, McpJsonSchemaGenerator.generateFromType(outcomeType));
+			toolBuilder.outputSchema(jsonMapper, McpJsonSchemaGenerator.generateForOutputType(outcomeType));
 		}
 		Tool tool = toolBuilder.build();
 		ReturnMode returnMode = tool.outputSchema() != null ? ReturnMode.STRUCTURED

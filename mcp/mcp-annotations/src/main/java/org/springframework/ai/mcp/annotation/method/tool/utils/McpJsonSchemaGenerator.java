@@ -64,26 +64,37 @@ public final class McpJsonSchemaGenerator {
 	 */
 	private static final SchemaGenerator SUBTYPE_SCHEMA_GENERATOR;
 
+	/**
+	 * Schema generator for MCP tool output schemas. Used by
+	 * {@link #generateForOutputClass} and {@link #generateForOutputType}. Configured with
+	 * {@link McpSpringAiSchemaModule} allowing {@code null} values for optional and
+	 * nullable properties so that Jackson-serialized {@code null} fields validate against
+	 * the generated JSON Schema Draft 2020-12 output schema.
+	 */
+	private static final SchemaGenerator OUTPUT_TYPE_SCHEMA_GENERATOR;
+
 	private static final Map<Method, String> methodSchemaCache = new ConcurrentReferenceHashMap<>(256);
 
 	private static final Map<Type, String> typeSchemaCache = new ConcurrentReferenceHashMap<>(256);
 
+	private static final Map<Type, String> outputTypeSchemaCache = new ConcurrentReferenceHashMap<>(256);
+
 	/*
-	 * Initialize the subtype schema generator used for per-parameter schema nodes.
-	 * Type-level schema generation (generateFromType / generateFromClass) is delegated to
-	 * spring-ai-model's JsonSchemaGenerator.
+	 * Initialize the subtype schema generator used for per-parameter schema nodes and the
+	 * output type schema generator used for generateForOutputType /
+	 * generateForOutputClass.
 	 */
 	static {
-		Module jacksonModule = new JacksonSchemaModule(JacksonOption.RESPECT_JSONPROPERTY_REQUIRED);
-		Module openApiModule = new Swagger2Module();
-		Module springAiSchemaModule = PROPERTY_REQUIRED_BY_DEFAULT ? new McpSpringAiSchemaModule()
+		Module subtypeJacksonModule = new JacksonSchemaModule(JacksonOption.RESPECT_JSONPROPERTY_REQUIRED);
+		Module subtypeOpenApiModule = new Swagger2Module();
+		Module subtypeSpringAiSchemaModule = PROPERTY_REQUIRED_BY_DEFAULT ? new McpSpringAiSchemaModule()
 				: new McpSpringAiSchemaModule(McpSpringAiSchemaModule.Option.PROPERTY_REQUIRED_FALSE_BY_DEFAULT);
 
 		SchemaGeneratorConfigBuilder subtypeConfigBuilder = new SchemaGeneratorConfigBuilder(
 				SchemaVersion.DRAFT_2020_12, OptionPreset.PLAIN_JSON)
-			.with(jacksonModule)
-			.with(openApiModule)
-			.with(springAiSchemaModule)
+			.with(subtypeJacksonModule)
+			.with(subtypeOpenApiModule)
+			.with(subtypeSpringAiSchemaModule)
 			.with(Option.EXTRA_OPEN_API_FORMAT_VALUES)
 			.with(Option.STANDARD_FORMATS)
 			.with(Option.PLAIN_DEFINITION_KEYS)
@@ -96,9 +107,37 @@ public final class McpJsonSchemaGenerator {
 		SchemaGeneratorConfig subtypeConfig = subtypeConfigBuilder.build();
 
 		SUBTYPE_SCHEMA_GENERATOR = new SchemaGenerator(subtypeConfig);
+
+		Module typeJacksonModule = new JacksonSchemaModule(JacksonOption.RESPECT_JSONPROPERTY_REQUIRED,
+				JacksonOption.RESPECT_JSONPROPERTY_ORDER);
+		Module typeOpenApiModule = new Swagger2Module();
+		Module typeSpringAiSchemaModule = PROPERTY_REQUIRED_BY_DEFAULT ? new McpSpringAiSchemaModule(true)
+				: new McpSpringAiSchemaModule(true, McpSpringAiSchemaModule.Option.PROPERTY_REQUIRED_FALSE_BY_DEFAULT);
+
+		SchemaGeneratorConfigBuilder typeConfigBuilder = new SchemaGeneratorConfigBuilder(SchemaVersion.DRAFT_2020_12,
+				OptionPreset.PLAIN_JSON)
+			.with(typeJacksonModule)
+			.with(typeOpenApiModule)
+			.with(typeSpringAiSchemaModule)
+			.with(Option.EXTRA_OPEN_API_FORMAT_VALUES)
+			.with(Option.PLAIN_DEFINITION_KEYS);
+
+		if (KotlinDetector.isKotlinReflectPresent()) {
+			typeConfigBuilder.with(new KotlinModule());
+		}
+
+		SchemaGeneratorConfig typeConfig = typeConfigBuilder.build();
+
+		OUTPUT_TYPE_SCHEMA_GENERATOR = new SchemaGenerator(typeConfig);
 	}
 
 	private McpJsonSchemaGenerator() {
+	}
+
+	private static ObjectNode generateSchema(SchemaGenerator generator, Type type) {
+		synchronized (generator) {
+			return generator.generateSchema(type);
+		}
 	}
 
 	public static String generateForMethodInput(Method method) {
@@ -180,7 +219,7 @@ public final class McpJsonSchemaGenerator {
 			if (isMethodParameterRequired(method, i)) {
 				required.add(parameterName);
 			}
-			ObjectNode parameterNode = SUBTYPE_SCHEMA_GENERATOR.generateSchema(parameterType);
+			ObjectNode parameterNode = generateSchema(SUBTYPE_SCHEMA_GENERATOR, parameterType);
 			// victools generates self-contained schemas where $defs and the $ref
 			// pointers into them are rooted at the sub-schema. Inlining the
 			// sub-schema under properties.<paramName> re-parents existing
@@ -239,6 +278,38 @@ public final class McpJsonSchemaGenerator {
 	private static String internalGenerateFromType(Type type) {
 		return org.springframework.ai.util.json.schema.JsonSchemaGenerator.generateForType(type,
 				SchemaOption.ALLOW_ADDITIONAL_PROPERTIES_BY_DEFAULT);
+	}
+
+	/**
+	 * Generate a JSON Schema Draft 2020-12 for an MCP tool output class, allowing
+	 * {@code null} values for optional and nullable properties.
+	 * @param clazz the class to generate an output schema for
+	 * @return the JSON Schema as a string
+	 * @since 2.1.2
+	 */
+	public static String generateForOutputClass(Class<?> clazz) {
+		Assert.notNull(clazz, "clazz cannot be null");
+		return outputTypeSchemaCache.computeIfAbsent(clazz, McpJsonSchemaGenerator::internalGenerateForOutputType);
+	}
+
+	/**
+	 * Generate a JSON Schema Draft 2020-12 for an MCP tool output type, allowing
+	 * {@code null} values for optional and nullable properties.
+	 * @param type the type to generate an output schema for
+	 * @return the JSON Schema as a string
+	 * @since 2.1.2
+	 */
+	public static String generateForOutputType(Type type) {
+		Assert.notNull(type, "type cannot be null");
+		return outputTypeSchemaCache.computeIfAbsent(type, McpJsonSchemaGenerator::internalGenerateForOutputType);
+	}
+
+	private static String internalGenerateForOutputType(Type type) {
+		ObjectNode schema = generateSchema(OUTPUT_TYPE_SCHEMA_GENERATOR, type);
+		if ((type == Void.class) && !schema.has("properties")) {
+			schema.putObject("properties");
+		}
+		return schema.toPrettyString();
 	}
 
 	/**

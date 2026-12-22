@@ -5,8 +5,10 @@
 
 package org.springframework.ai.mcp.annotation.context;
 
+import java.util.List;
 import java.util.Map;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.modelcontextprotocol.server.McpAsyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
@@ -24,6 +26,8 @@ import io.modelcontextprotocol.spec.McpSchema.ProgressNotification;
 import io.modelcontextprotocol.spec.McpSchema.Role;
 import io.modelcontextprotocol.spec.McpSchema.SamplingMessage;
 import io.modelcontextprotocol.spec.McpSchema.TextContent;
+import io.swagger.v3.oas.annotations.media.Schema;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -166,6 +170,42 @@ public class DefaultMcpAsyncRequestContextTests {
 		ElicitFormRequest capturedRequest = captor.getValue();
 		assertThat(capturedRequest.message()).isEqualTo("Test message");
 		assertThat(capturedRequest.requestedSchema()).isNotNull();
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	public void testElicitationSchemaKeepsScalarTypesForOptionalAndNullableFields() {
+		ClientCapabilities capabilities = mock(ClientCapabilities.class);
+		ClientCapabilities.Elicitation elicitation = mock(ClientCapabilities.Elicitation.class);
+		when(capabilities.elicitation()).thenReturn(elicitation);
+		when(this.exchange.getClientCapabilities()).thenReturn(capabilities);
+
+		record OptionalElicitForm(String name, @Nullable String nickname, @JsonProperty(required = false) String alias,
+				@Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED) String description) {
+		}
+
+		ElicitResult expectedResult = mock(ElicitResult.class);
+		when(expectedResult.action()).thenReturn(ElicitResult.Action.ACCEPT);
+		when(expectedResult.content()).thenReturn(Map.of("name", "Jane"));
+		when(expectedResult.meta()).thenReturn(null);
+		when(this.exchange.createElicitation(any(ElicitRequest.class))).thenReturn(Mono.just(expectedResult));
+
+		StepVerifier.create(this.context.elicit(e -> e.message("Provide details"), OptionalElicitForm.class))
+			.assertNext(result -> assertThat(result.action()).isEqualTo(ElicitResult.Action.ACCEPT))
+			.verifyComplete();
+
+		ArgumentCaptor<ElicitFormRequest> captor = ArgumentCaptor.forClass(ElicitFormRequest.class);
+		verify(this.exchange).createElicitation(captor.capture());
+
+		Map<String, Object> requestedSchema = captor.getValue().requestedSchema();
+		assertThat(requestedSchema).isNotNull().doesNotContainKey("$schema");
+		Map<String, Map<String, Object>> properties = (Map<String, Map<String, Object>>) requestedSchema
+			.get("properties");
+		assertThat(properties.get("name").get("type")).isEqualTo("string");
+		assertThat(properties.get("nickname").get("type")).isEqualTo("string");
+		assertThat(properties.get("alias").get("type")).isEqualTo("string");
+		assertThat(properties.get("description").get("type")).isEqualTo("string");
+		assertThat((List<String>) requestedSchema.get("required")).containsExactly("name");
 	}
 
 	@Test

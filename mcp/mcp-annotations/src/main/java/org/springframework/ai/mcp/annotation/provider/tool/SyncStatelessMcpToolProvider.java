@@ -125,7 +125,7 @@ public class SyncStatelessMcpToolProvider extends AbstractMcpToolProvider {
 							&& !ClassUtils.isSimpleValueType(methodReturnType)) {
 
 						toolBuilder.outputSchema(this.getJsonMapper(),
-								McpJsonSchemaGenerator.generateFromType(mcpToolMethod.getGenericReturnType()));
+								McpJsonSchemaGenerator.generateForOutputType(mcpToolMethod.getGenericReturnType()));
 					}
 
 					var tool = toolBuilder.build();

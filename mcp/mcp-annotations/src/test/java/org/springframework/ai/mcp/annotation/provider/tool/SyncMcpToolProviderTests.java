@@ -5,12 +5,18 @@
 
 package org.springframework.ai.mcp.annotation.provider.tool;
 
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiFunction;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
+import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
+import io.modelcontextprotocol.json.schema.jackson3.DefaultJsonSchemaValidator;
 import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -18,8 +24,10 @@ import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.TextContent;
 import io.modelcontextprotocol.spec.McpSchema.ToolAnnotations;
+import io.swagger.v3.oas.annotations.media.Schema;
 import net.javacrumbs.jsonunit.assertj.JsonAssertions;
 import net.javacrumbs.jsonunit.core.Option;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 
@@ -608,7 +616,86 @@ public class SyncMcpToolProviderTests {
 		assertThat(outputSchemaString).contains("message");
 		assertThat(outputSchemaString).contains("count");
 		assertThat(outputSchemaString).isEqualTo(
-				"{$schema=https://json-schema.org/draft/2020-12/schema, type=array, items={type=object, properties={count={type=integer, format=int32}, message={type=string, description=customResultMessage}}, required=[count]}}");
+				"{$schema=https://json-schema.org/draft/2020-12/schema, type=array, items={type=object, properties={count={type=integer, format=int32}, message={type=[string, null], description=customResultMessage}}, required=[count]}}");
+	}
+
+	@Test
+	void testToolWithOutputSchemaValidatesNullAndOmittedOptionalFields() {
+		record NestedDetail(String label) {
+		}
+
+		record NullableResult(String id, int count, @Nullable String note, @Nullable Instant completedAt,
+				@Nullable BigDecimal amount, @Nullable NestedDetail detail, Optional<String> tag,
+				@JsonProperty(required = false) String jsonOptional,
+				@Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED) String schemaOptional) {
+		}
+
+		class NullableOutputSchemaTool {
+
+			@McpTool(name = "nullable-output-tool", description = "Tool returning nullable fields",
+					generateOutputSchema = true)
+			public NullableResult nullableOutputTool(boolean includeOptionals) {
+				if (includeOptionals) {
+					return new NullableResult("abc", 3, "ok", Instant.parse("2026-01-01T00:00:00Z"),
+							new BigDecimal("12.34"), new NestedDetail("nested"), Optional.of("v1"), "present",
+							"present");
+				}
+				return new NullableResult("abc", 0, null, null, null, null, Optional.empty(), null, null);
+			}
+
+		}
+
+		SyncMcpToolProvider provider = new SyncMcpToolProvider(List.of(new NullableOutputSchemaTool()));
+		List<SyncToolSpecification> toolSpecs = provider.getToolSpecifications();
+		assertThat(toolSpecs).hasSize(1);
+
+		SyncToolSpecification toolSpec = toolSpecs.get(0);
+		Map<String, Object> outputSchema = toolSpec.tool().outputSchema();
+		assertThat(outputSchema).isNotNull();
+
+		JsonSchemaValidator validator = new DefaultJsonSchemaValidator();
+		McpSyncServerExchange exchange = mock(McpSyncServerExchange.class);
+
+		// Return null / Optional.empty() values for all optional/nullable fields
+		CallToolResult nullResult = toolSpec.callHandler()
+			.apply(exchange,
+					CallToolRequest.builder("nullable-output-tool")
+						.arguments(Map.of("includeOptionals", false))
+						.build());
+		assertThat(nullResult.isError()).isFalse();
+		assertThat(nullResult.structuredContent()).isNotNull();
+		JsonSchemaValidator.ValidationResponse nullValidation = validator.validate(outputSchema,
+				nullResult.structuredContent());
+		assertThat(nullValidation.valid()).as("null optional fields must validate: %s", nullValidation.errorMessage())
+			.isTrue();
+
+		// Return non-null values for all optional/nullable fields
+		CallToolResult populatedResult = toolSpec.callHandler()
+			.apply(exchange,
+					CallToolRequest.builder("nullable-output-tool")
+						.arguments(Map.of("includeOptionals", true))
+						.build());
+		assertThat(populatedResult.isError()).isFalse();
+		JsonSchemaValidator.ValidationResponse populatedValidation = validator.validate(outputSchema,
+				populatedResult.structuredContent());
+		assertThat(populatedValidation.valid())
+			.as("populated optional fields must validate: %s", populatedValidation.errorMessage())
+			.isTrue();
+
+		// Omitted optional fields (e.g. @JsonInclude(NON_NULL)) must also validate
+		Map<String, Object> omittedOptionalPayload = Map.of("id", "abc", "count", 1);
+		JsonSchemaValidator.ValidationResponse omittedValidation = validator.validate(outputSchema,
+				omittedOptionalPayload);
+		assertThat(omittedValidation.valid())
+			.as("omitted optional fields must validate: %s", omittedValidation.errorMessage())
+			.isTrue();
+
+		// Required non-nullable field set to null must fail validation
+		Map<String, Object> invalidPayload = new LinkedHashMap<>();
+		invalidPayload.put("id", null);
+		invalidPayload.put("count", 1);
+		JsonSchemaValidator.ValidationResponse invalidValidation = validator.validate(outputSchema, invalidPayload);
+		assertThat(invalidValidation.valid()).isFalse();
 	}
 
 	@Test
